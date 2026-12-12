@@ -39,15 +39,31 @@ const createOrders = async (payload: { cartItems: TOrder[] }) => {
         throw new Error(`Food with ID ${item.food} not found!`);
       }
 
-      // Check if the item is already ordered
+      // Reuse the checkout flow for an existing pending order, but allow a
+      // customer to place a new order for food they purchased in the past.
       const existingOrder = await OrdersModel.findOne({
         food: item.food,
         user: item.user,
+        status: "pending",
       }).session(session);
 
-      // we are not throwing error because in array maybe some order are not duplicated
-      // so we are just creating thos that are unique
-      if (!existingOrder) {
+      if (existingOrder) {
+        // A shopper may change quantities while an unpaid order is pending.
+        // Keep its inventory reservation and amount in sync with the current cart
+        // so payment initiation never charges an older quantity.
+        const quantityDelta = item.quantity - existingOrder.quantity;
+        if (quantityDelta > 0 && food.quantity < quantityDelta) {
+          throw new Error("Not enough stock available to update this pending order");
+        }
+        food.quantity -= quantityDelta;
+        await food.save({ session });
+
+        existingOrder.quantity = item.quantity;
+        existingOrder.price = food.price;
+        existingOrder.totalPrice = Number((food.price * item.quantity).toFixed(2));
+        await existingOrder.save({ session });
+        createdOrders.push([existingOrder]);
+      } else {
         // Check if enough quantity is available
         if (food.quantity >= item.quantity) {
           // Deduct the quantity of food
@@ -56,6 +72,10 @@ const createOrders = async (payload: { cartItems: TOrder[] }) => {
 
           const orderPayload = {
             ...item,
+            // Prices are always taken from the catalog so the client cannot
+            // lower an order total before payment initiation.
+            price: food.price,
+            totalPrice: Number((food.price * item.quantity).toFixed(2)),
             status: "pending",
           };
 
