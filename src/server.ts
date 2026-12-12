@@ -1,8 +1,20 @@
 // Load .env FIRST, before any module that reads process.env at import time.
 import "./app/config";
 
+import { setServers } from "node:dns";
 import express from "express";
 import mongoose from "mongoose";
+
+// MongoDB SRV connection strings require a DNS SRV lookup. Allow a local
+// resolver override for networks whose default resolver refuses Node's query.
+const mongoDnsServers = process.env.MONGODB_DNS_SERVERS
+  ?.split(",")
+  .map((server) => server.trim())
+  .filter(Boolean);
+
+if (mongoDnsServers?.length) {
+  setServers(mongoDnsServers);
+}
 
 // Create a fallback app in case the main app fails to load
 const fallbackApp = express();
