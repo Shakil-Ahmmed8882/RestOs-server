@@ -177,7 +177,7 @@ const getProfileContent = async (
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
-        .populate({ path: "food", select: "name image price category" })
+        .populate({ path: "food", select: "foodName foodImage price foodCategory" })
         .lean(),
       OrdersModel.countDocuments(filter),
     ]);
