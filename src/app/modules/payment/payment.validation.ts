@@ -6,6 +6,7 @@ export const paymentValidations = {
       .object({
         orderId: z.string().min(1).optional(),
         orderIds: z.array(z.string().min(1)).nonempty().optional(),
+        provider: z.enum(["sslcommerz", "bkash"]).optional(),
       })
       .refine((b) => !!b.orderId || !!b.orderIds, {
         message: "Provide either orderId or orderIds[]",

@@ -9,7 +9,9 @@ export type TPayment = {
   currency: string;
   transactionId: string;
   status: "pending" | "completed" | "failed" | "cancelled";
+  verificationPending?: boolean;
   paymentMethod: string;
+  bkashPaymentId?: string;
   sslcommerzResponse?: Record<string, any>;
   createdAt?: Date;
   updatedAt?: Date;

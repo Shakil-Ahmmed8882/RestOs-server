@@ -29,16 +29,23 @@ const PaymentSchema: Schema<TPayment> = new Schema(
       type: String,
       required: true,
       unique: true,
+      maxlength: 30,
     },
     status: {
       type: String,
       enum: ["pending", "completed", "failed", "cancelled"],
       default: "pending",
     },
+    verificationPending: {
+      type: Boolean,
+      default: false,
+    },
     paymentMethod: {
       type: String,
+      enum: ["sslcommerz", "bkash", "mock"],
       default: "sslcommerz",
     },
+    bkashPaymentId: { type: String, sparse: true, index: true },
     sslcommerzResponse: {
       type: Schema.Types.Mixed,
     },

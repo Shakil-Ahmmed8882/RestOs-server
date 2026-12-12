@@ -41,7 +41,7 @@ export const paymentControllers = {
   // Initiate payment
   async handleInitiatePayment(req: Request, res: Response) {
     try {
-      const { orderId, orderIds } = req.body;
+      const { orderId, orderIds, provider } = req.body;
       const userId = (req.user as any)?.userId || (req.user as any)?._id;
 
       if (!userId) {
@@ -53,7 +53,7 @@ export const paymentControllers = {
       }
 
       const result = await paymentService.initiatePayment(
-        { orderId, orderIds },
+        { orderId, orderIds, provider },
         userId
       );
 
@@ -63,15 +63,37 @@ export const paymentControllers = {
         data: result,
       });
     } catch (error: any) {
-      res.status(400).json({
+      const message = String(error?.message ?? "Payment initiation failed");
+      const statusCode = message.startsWith("Payment provider unavailable:") ? 503 : 400;
+      res.status(statusCode).json({
         success: false,
-        message: error.message,
+        message: message.replace(/^Payment provider unavailable:\s*/, ""),
       });
+    }
+  },
+
+  async handleBkashCallback(req: Request, res: Response) {
+    const paymentId = typeof req.query.paymentID === "string" ? req.query.paymentID : undefined;
+    const status = typeof req.query.status === "string" ? req.query.status : undefined;
+    try {
+      const transactionId = await paymentService.handleBkashCallback(paymentId, status);
+      const base = process.env.CLIENT_URL || "http://localhost:3000";
+      const target = transactionId
+        ? `${base}/payment-success?transactionId=${encodeURIComponent(transactionId)}`
+        : status?.toLowerCase() === "cancel" ? `${base}/payment-cancelled` : `${base}/payment-failed`;
+      res.redirect(302, target);
+    } catch (error: any) {
+      const target = `${process.env.CLIENT_URL || "http://localhost:3000"}/payments/error?variant=failed`;
+      res.redirect(302, target);
     }
   },
 
   // Demo mock payment — instant success, no gateway
   async handleMockPay(req: Request, res: Response) {
+    if (process.env.NODE_ENV !== "development" && process.env.ENABLE_MOCK_PAYMENTS !== "true") {
+      res.status(404).json({ success: false, message: "Not found" });
+      return;
+    }
     try {
       const { orderId, orderIds } = req.body;
       const userId = (req.user as any)?.userId || (req.user as any)?._id;
@@ -102,39 +124,32 @@ export const paymentControllers = {
     }
   },
 
-  // Payment success callback from SSL Commerz (POST in production, GET for manual tests)
+  // Payment success callback from SSLCommerz (POST in production, GET for manual tests).
   async handlePaymentSuccess(req: Request, res: Response) {
     const successUrl = buildRedirect("CLIENT_SUCCESS_URL", "/payments/success");
+    const failUrl = buildRedirect("CLIENT_FAILED_URL", "/payments/error?variant=failed");
+    const verificationUrl = buildRedirect(
+      "CLIENT_VERIFICATION_URL",
+      "/payments/error?variant=verification"
+    );
+    let transactionId: string | undefined;
     try {
       const src = { ...(req.query as any), ...(req.body as any) };
       const { tran_id, val_id } = src;
-
-      console.log("[payment/success] hit, full payload:", JSON.stringify(src));
-
-      // SSLCommerz only calls success_url on success. Trust the route, then
-      // verify with the validator API. If validation passes -> redirect to
-      // success page. If validation fails -> still redirect to success with
-      // a flag (or fail) so the user isn't stuck.
-      if (val_id) {
-        const verification = await paymentService.verifyPayment(
-          tran_id as string,
-          val_id as string
-        );
-        console.log("[payment/success] verification result:", verification.success);
-      } else {
-        console.log("[payment/success] no val_id present — skipping verifier API call");
+      transactionId = typeof tran_id === "string" ? tran_id : undefined;
+      if (!transactionId || typeof val_id !== "string" || !val_id) {
+        throw new Error("Payment callback is missing transaction validation data");
       }
 
-      const target = withTxn(successUrl, tran_id);
-      console.log("[payment/success] redirecting to", target);
+      await paymentService.verifyPayment(transactionId, val_id);
+      const target = withTxn(successUrl, transactionId);
       sendClientRedirect(res, target);
     } catch (error: any) {
-      console.log("[payment/success] error caught:", error?.message);
-      // Even on verifier API error, still send the user to success — the
-      // backend's IPN handler will reconcile later. Don't punish the user
-      // for a transient validator failure.
-      const tran_id = (req.body as any)?.tran_id || (req.query as any)?.tran_id;
-      sendClientRedirect(res, withTxn(successUrl, tran_id));
+      console.error("[payment/success] verification failed:", error?.message);
+      if (transactionId) {
+        await paymentService.markVerificationPending(transactionId).catch(() => undefined);
+      }
+      sendClientRedirect(res, withTxn(verificationUrl, transactionId));
     }
   },
 
@@ -202,8 +217,12 @@ export const paymentControllers = {
   async handleGetPaymentHistory(req: Request, res: Response) {
     try {
       const userId = (req.user as any)?.userId || (req.user as any)?._id;
-      const page = parseInt(req.query.page as string) || 1;
-      const limit = parseInt(req.query.limit as string) || 10;
+      const requestedPage = Number.parseInt(req.query.page as string, 10);
+      const requestedLimit = Number.parseInt(req.query.limit as string, 10);
+      const page = Number.isFinite(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+      const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+        ? Math.min(requestedLimit, 100)
+        : 10;
 
       if (!userId) {
         res.status(401).json({
@@ -227,12 +246,31 @@ export const paymentControllers = {
     }
   },
 
+  async handleGetPaymentSummary(req: Request, res: Response) {
+    try {
+      const userId = (req.user as any)?.userId || (req.user as any)?._id;
+      if (!userId) {
+        res.status(401).json({ success: false, message: "User not authenticated" });
+        return;
+      }
+      const data = await paymentService.getPaymentSummary(String(userId));
+      res.status(200).json({ success: true, data });
+    } catch (error: any) {
+      res.status(500).json({ success: false, message: error.message });
+    }
+  },
+
   // Get payment details
   async handleGetPaymentDetails(req: Request, res: Response) {
     try {
       const { paymentId } = req.params;
+      const userId = (req.user as any)?.userId || (req.user as any)?._id;
+      if (!userId) {
+        res.status(401).json({ success: false, message: "User not authenticated" });
+        return;
+      }
 
-      const result = await paymentService.getPaymentDetails(paymentId);
+      const result = await paymentService.getPaymentDetails(paymentId, String(userId));
 
       res.status(200).json({
         message: "Payment details retrieved successfully",

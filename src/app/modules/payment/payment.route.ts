@@ -14,6 +14,7 @@ router.post(
   validateRequest(paymentValidations.initiatePaymentSchema),
   paymentControllers.handleInitiatePayment
 );
+router.get("/bkash/callback", paymentControllers.handleBkashCallback);
 
 // Demo / portfolio mock pay — instant success, no gateway
 router.post(
@@ -36,6 +37,12 @@ router.post("/cancel", paymentControllers.handlePaymentCancel);
 router.post("/ipn", paymentControllers.handleIPN);
 
 // Get payment history (authenticated users)
+router.get(
+  "/history/summary",
+  auth(USER_ROLE.USER),
+  paymentControllers.handleGetPaymentSummary
+);
+
 router.get(
   "/history",
   auth(USER_ROLE.USER),
