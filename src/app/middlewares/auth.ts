@@ -58,4 +58,26 @@ const auth = (...requiredRoles: (keyof typeof USER_ROLE)[]) => {
   });
 };
 
+// Public endpoints can use a valid identity to reveal additional data (for
+// example, an author viewing their own unapproved post) while remaining
+// available to visitors without a session.
+export const optionalAuth = () => {
+  return catchAsync(async (req: Request, _res: Response, next: NextFunction) => {
+    const token = req.headers.authorization?.split(' ')[1];
+    if (token) {
+      try {
+        const { decoded } = await validateTokenAndFetchUser(token);
+        req.user = {
+          ...decoded,
+          role: decoded.role,
+          userId: decoded.userId,
+        };
+      } catch {
+        // Keep public content readable when a visitor has a stale token.
+      }
+    }
+    next();
+  });
+};
+
 export default auth;

@@ -11,40 +11,59 @@ import createAnalyticsRecord from "../analytics/analytics.service";
 import UserModel from "../user/user.model";
 import AppError from "../../errors/AppError";
 import httpStatus from "http-status";
+import { USER_ROLE } from "../../constants";
+
+export type BlogActor = { userId?: string; role?: string } | undefined;
+
+const isBlogAdmin = (actor: BlogActor) => actor?.role === USER_ROLE.ADMIN;
+const ownsBlog = (blog: IBlog, actor: BlogActor) =>
+  !!actor?.userId && String(blog.author?.user) === String(actor.userId);
 
 const buildBlogPublicId = (authorName: string, title: string) =>
   `blog-${authorName}-${title}-${Date.now()}`;
 
-const createBlog = async (file: Express.Multer.File | undefined, payload: IBlog) => {
+const createBlog = async (
+  file: Express.Multer.File | undefined,
+  payload: IBlog,
+  authorId: string,
+  authorRole: string,
+) => {
   const session = await mongoose.startSession();
   let uploadedPublicIdForRollback: string | undefined;
   session.startTransaction();
 
   try {
+    const user = await UserModel.findById(authorId).session(session);
+    if (!user) {
+      throw new AppError(httpStatus.NOT_FOUND, "Author account was not found");
+    }
+
+    const blogPayload: IBlog = {
+      ...payload,
+      author: { user: String(user._id), name: user.name },
+      status: authorRole === USER_ROLE.ADMIN ? payload.status : "pending",
+    };
+
     if (file?.buffer) {
       const uploaded = await uploadToCloudinary({
         fileBuffer: file.buffer,
         folder: "blogs",
-        publicId: buildBlogPublicId(payload.author.name, payload.title),
+        publicId: buildBlogPublicId(user.name, blogPayload.title),
       });
-      payload.image = uploaded.url;
-      payload.imagePublicId = uploaded.public_id;
+      blogPayload.image = uploaded.url;
+      blogPayload.imagePublicId = uploaded.public_id;
       uploadedPublicIdForRollback = uploaded.public_id;
     }
 
-    const user = await UserModel.findById(payload.author.user).session(session);
-    if (!user) {
-      throw new AppError(httpStatus.NOT_FOUND, "Opss! user is not found");
-    }
-    const blogData = await BlogModel.create([payload], { session });
+    const blogData = await BlogModel.create([blogPayload], { session });
 
     await createAnalyticsRecord(
       {
-        resourceName: payload.title,
+        resourceName: blogPayload.title,
         userName: user?.name,
         blog: blogData[0]._id,
-        description: `${user.name} Created a blog: ${payload.title}`,
-        user: new mongoose.Types.ObjectId(payload.author.user),
+        description: `${user.name} Created a blog: ${blogPayload.title}`,
+        user: new mongoose.Types.ObjectId(authorId),
         actionType: "blog",
       },
       session,
@@ -64,13 +83,29 @@ const createBlog = async (file: Express.Multer.File | undefined, payload: IBlog)
   }
 };
 
-const getAllBlogs = async (query: Record<string, unknown>) => {
-  if (query.user) {
-    query["author.user"] = new mongoose.Types.ObjectId(`${query.user}`);
-    delete query.user;
+const getAllBlogs = async (query: Record<string, unknown>, actor?: BlogActor) => {
+  const filters = { ...query };
+  const isAdmin = isBlogAdmin(actor);
+
+  // Public visitors may request approved posts only. Never let a supplied
+  // status or isDeleted parameter widen this base filter.
+  if (!isAdmin) {
+    delete filters.status;
+    delete filters.isDeleted;
+    delete filters["author.user"];
+    delete filters.user;
+  } else if (filters.user) {
+    filters["author.user"] = new mongoose.Types.ObjectId(`${filters.user}`);
+    delete filters.user;
   }
 
-  const blogQuery = new QueryBuilder(BlogModel.find(), query)
+  delete filters.isDeleted;
+  const baseFilter: Record<string, unknown> = {
+    isDeleted: { $ne: true },
+    ...(!isAdmin ? { status: "approved" } : {}),
+  };
+
+  const blogQuery = new QueryBuilder(BlogModel.find(baseFilter), filters)
     .search(searchableFields)
     .filter()
     .sort()
@@ -82,22 +117,41 @@ const getAllBlogs = async (query: Record<string, unknown>) => {
   return { result, meta };
 };
 
-const getBlogById = async (id: string) => {
+const getBlogById = async (id: string, actor?: BlogActor) => {
   const blog = await BlogModel.findById(id);
-  if (!blog) throw new Error("Blog not found");
+  if (!blog || blog.isDeleted) throw new AppError(httpStatus.NOT_FOUND, "Blog not found");
+  if (blog.status !== "approved" && !isBlogAdmin(actor) && !ownsBlog(blog, actor)) {
+    throw new AppError(httpStatus.NOT_FOUND, "Blog not found");
+  }
   return blog;
 };
 
-const updateBlogById = async (id: string, payload: Partial<IBlog>) => {
+const updateBlogById = async (id: string, payload: Partial<IBlog>, actor?: BlogActor) => {
   const existingBlog = await BlogModel.findById(id);
-  if (!existingBlog) throw new Error("Blog not found");
+  if (!existingBlog) throw new AppError(httpStatus.NOT_FOUND, "Blog not found");
+  if (!isBlogAdmin(actor) && !ownsBlog(existingBlog, actor)) {
+    throw new AppError(httpStatus.FORBIDDEN, "You cannot update this blog");
+  }
 
-  return await BlogModel.findByIdAndUpdate(id, payload, { new: true });
+  const safePayload = { ...payload };
+  if (!isBlogAdmin(actor)) {
+    delete safePayload.status;
+    delete safePayload.isDeleted;
+    delete safePayload.author;
+    delete safePayload.upvotes;
+    delete safePayload.downvotes;
+    delete safePayload.commentsCount;
+  }
+
+  return await BlogModel.findByIdAndUpdate(id, safePayload, { new: true });
 };
 
-const deleteBlogById = async (id: string) => {
+const deleteBlogById = async (id: string, actor?: BlogActor) => {
   const blog = await BlogModel.findById(id);
-  if (!blog) throw new Error("Blog not found");
+  if (!blog) throw new AppError(httpStatus.NOT_FOUND, "Blog not found");
+  if (!isBlogAdmin(actor) && !ownsBlog(blog, actor)) {
+    throw new AppError(httpStatus.FORBIDDEN, "You cannot delete this blog");
+  }
 
   const deleted = await BlogModel.findByIdAndDelete(id);
 

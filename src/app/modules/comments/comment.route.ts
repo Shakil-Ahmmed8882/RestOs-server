@@ -25,7 +25,6 @@ router.post(
 // Get all comments on a specific blog
 router.get(
   "/:blogId",
-  auth(USER_ROLE.USER, USER_ROLE.ADMIN),
   CommentController.getAllCommentsOnSingleBlog
 );
 

@@ -1,14 +1,24 @@
 import httpStatus from "http-status";
 import catchAsync from "../../utils/catchAsync";
 import sendResponse from "../../utils/sendResponse";
-import { blogServices } from "./blog.service";
+import { blogServices, type BlogActor } from "./blog.service";
 
 // Controller to create a new blog
 const handleCreateBlog = catchAsync(async (req, res) => {
   const blog = req.body;
   const file = req.file;
+  const userId = req.user?.userId || req.user?._id;
+  if (!userId) {
+    res.status(httpStatus.UNAUTHORIZED).json({ success: false, message: "User not authenticated" });
+    return;
+  }
 
-  const result = await blogServices.createBlog(file, blog);
+  const result = await blogServices.createBlog(
+    file,
+    blog,
+    String(userId),
+    String(req.user?.role ?? ""),
+  );
 
   sendResponse(res, {
     statusCode: httpStatus.CREATED,
@@ -20,7 +30,7 @@ const handleCreateBlog = catchAsync(async (req, res) => {
 
 // Controller to get all blogs with query options
 const handleGetAllBlogs = catchAsync(async (req, res) => {
-  const data = await blogServices.getAllBlogs(req.query);
+  const data = await blogServices.getAllBlogs(req.query, req.user as unknown as BlogActor);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -34,7 +44,7 @@ const handleGetAllBlogs = catchAsync(async (req, res) => {
 // Controller to get a single blog by ID
 const handleGetBlogById = catchAsync(async (req, res) => {
   const { id } = req.params;
-  const result = await blogServices.getBlogById(id);
+  const result = await blogServices.getBlogById(id, req.user as unknown as BlogActor);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -48,7 +58,7 @@ const handleGetBlogById = catchAsync(async (req, res) => {
 const handleUpdateBlogById = catchAsync(async (req, res) => {
   const { id } = req.params;
   const payload = req.body;
-  const result = await blogServices.updateBlogById(id, payload);
+  const result = await blogServices.updateBlogById(id, payload, req.user as unknown as BlogActor);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -61,7 +71,7 @@ const handleUpdateBlogById = catchAsync(async (req, res) => {
 // Controller to delete a blog by ID
 const handleDeleteBlogById = catchAsync(async (req, res) => {
   const { id } = req.params;
-  await blogServices.deleteBlogById(id);
+  await blogServices.deleteBlogById(id, req.user as unknown as BlogActor);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,

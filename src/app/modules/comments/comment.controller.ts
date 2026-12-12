@@ -34,7 +34,7 @@ const getAllComments = catchAsync(async (req, res) => {
     statusCode: httpStatus.OK,
     success: true,
     message: "Comments are retrieved successfully",
-    // meta: result.meta,
+    meta: result.meta,
     data: result.data,
   });
 });
@@ -50,7 +50,7 @@ const getAllCommentsOnSingleBlog = catchAsync(async (req, res) => {
     statusCode: httpStatus.OK,
     success: true,
     message: "All Comments on single post are retrieved successfully",
-    // meta: result.meta,
+    meta: result.meta,
     data: result.data,
   });
 });
