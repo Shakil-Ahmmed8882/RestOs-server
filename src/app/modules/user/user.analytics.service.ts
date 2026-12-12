@@ -10,7 +10,7 @@ const { ObjectId } = mongoose.Types;
 
 /**
  * One-call user analytics. Aggregates across orders, payments, blogs,
- * comments, saves, votes — returns lifetime totals plus a 30-day daily
+ * comments, saves, votes — returns selected-period totals plus a daily
  * time-series for charts. Designed to drive a user dashboard with cards,
  * line charts, and distribution donuts in a single round-trip.
  */
@@ -36,7 +36,7 @@ export const userAnalyticsService = {
       topFoods,
       topBlogs,
     ] = await Promise.all([
-      // Lifetime order rollup grouped by status
+      // Summary cards are lifetime totals; the selected range applies to charts.
       OrdersModel.aggregate([
         { $match: { user: uid } },
         {
@@ -48,7 +48,7 @@ export const userAnalyticsService = {
         },
       ]),
 
-      // Lifetime payment rollup grouped by status
+      // Keep payment totals stable across chart ranges.
       PaymentModel.aggregate([
         { $match: { userId: uid } },
         {
@@ -60,7 +60,7 @@ export const userAnalyticsService = {
         },
       ]),
 
-      // Lifetime blog rollup grouped by status, with engagement sums
+      // Published blog and engagement cards show lifetime activity.
       BlogModel.aggregate([
         { $match: { "author.user": uid, isDeleted: { $ne: true } } },
         {
@@ -96,7 +96,7 @@ export const userAnalyticsService = {
         { $group: { _id: "$voteType", count: { $sum: 1 } } },
       ]),
 
-      // 30-day daily orders series
+      // Daily orders series for the selected period
       OrdersModel.aggregate([
         { $match: { user: uid, createdAt: { $gte: since } } },
         {
@@ -114,7 +114,7 @@ export const userAnalyticsService = {
         { $sort: { "_id.date": 1 } },
       ]),
 
-      // 30-day daily completed payments series (spend over time)
+      // Daily completed payments series for the selected period (spend over time)
       PaymentModel.aggregate([
         {
           $match: {
@@ -135,7 +135,7 @@ export const userAnalyticsService = {
         { $sort: { _id: 1 } },
       ]),
 
-      // 30-day daily blogs created
+      // Daily blogs created in the selected period
       BlogModel.aggregate([
         {
           $match: {
@@ -155,7 +155,7 @@ export const userAnalyticsService = {
         { $sort: { _id: 1 } },
       ]),
 
-      // 30-day daily comments written
+      // Daily comments written in the selected period
       Comment.aggregate([
         { $match: { user: uid, createdAt: { $gte: since } } },
         {
@@ -169,7 +169,7 @@ export const userAnalyticsService = {
         { $sort: { _id: 1 } },
       ]),
 
-      // Top 5 most-ordered foods (by quantity, lifetime)
+      // Top cards are lifetime rankings; only chart series are date-filtered.
       OrdersModel.aggregate([
         { $match: { user: uid, status: "confirmed" } },
         {
@@ -185,7 +185,7 @@ export const userAnalyticsService = {
         { $limit: 5 },
       ]),
 
-      // Top 5 blogs the user has authored, ranked by engagement
+      // Top 5 blogs authored in the selected period, ranked by engagement
       BlogModel.aggregate([
         { $match: { "author.user": uid, isDeleted: { $ne: true } } },
         {
@@ -209,7 +209,7 @@ export const userAnalyticsService = {
       ]),
     ]);
 
-    // ---------- shape lifetime totals ----------
+    // ---------- shape selected-period totals ----------
 
     const orderByStatus = { pending: { count: 0, totalPrice: 0 }, confirmed: { count: 0, totalPrice: 0 }, canceled: { count: 0, totalPrice: 0 } } as Record<string, { count: number; totalPrice: number }>;
     for (const r of orderStats) {
