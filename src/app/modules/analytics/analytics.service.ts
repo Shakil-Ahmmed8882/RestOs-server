@@ -7,6 +7,10 @@ import UserModel from "../user/user.model";
 import FoodModel from "../foods/food.model";
 import OrderModel from "../order/order.model";
 import PaymentModel from "../payment/payment.model";
+import BlogModel from "../blog/blog.model";
+import { Comment } from "../comments/comment.model";
+import { Vote } from "../vote/vote.model";
+import { Save } from "../save/save.model";
 
 // Utility function to create an analytics record
 const createAnalyticsRecord = async (
@@ -58,6 +62,9 @@ const getAnalyticsSummaryMatrix = async () => {
   const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
   const startOfLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const endOfLastMonth = new Date(now.getFullYear(), now.getMonth(), 0);
+  const engagementStart = new Date();
+  engagementStart.setUTCHours(0, 0, 0, 0);
+  engagementStart.setUTCDate(engagementStart.getUTCDate() - 29);
 
   const [
     engagementByType,
@@ -71,6 +78,11 @@ const getAnalyticsSummaryMatrix = async () => {
     topFoods,
     recentOrders,
     recentUsers,
+    totalBlogs,
+    totalComments,
+    totalVotes,
+    totalBlogSaves,
+    engagementByDayRows,
   ] = await Promise.all([
     Analytics.aggregate([
       { $group: { _id: "$actionType", count: { $sum: 1 } } },
@@ -132,14 +144,48 @@ const getAnalyticsSummaryMatrix = async () => {
       .limit(5)
       .select("name email photo role createdAt")
       .lean(),
+
+    BlogModel.countDocuments({ isDeleted: { $ne: true } }),
+    Comment.countDocuments(),
+    Vote.countDocuments(),
+    Save.countDocuments({ type: "blog" }),
+    Analytics.aggregate([
+      {
+        $match: {
+          timestamp: { $gte: engagementStart },
+          actionType: { $in: ["upvote", "downvote", "comment", "blog", "save-blog"] },
+        },
+      },
+      {
+        $group: {
+          _id: { $dateToString: { format: "%Y-%m-%d", date: "$timestamp" } },
+          count: { $sum: 1 },
+        },
+      },
+      { $sort: { _id: 1 } },
+    ]),
   ]);
 
-  const totalRevenue = paymentsByStatus.find((p: any) => p.status === "success")?.total ?? 0;
+  const totalRevenue = paymentsByStatus.find((p: any) => p.status === "completed")?.total ?? 0;
   const totalUsers = usersByRole.reduce((sum: number, u: any) => sum + u.count, 0);
+  const engagementByDayMap = new Map<string, number>(
+    engagementByDayRows.map((row: { _id: string; count: number }) => [row._id, row.count]),
+  );
+  const engagementByDay = Array.from({ length: 30 }, (_, index) => {
+    const date = new Date(engagementStart);
+    date.setUTCDate(engagementStart.getUTCDate() + index);
+    const key = date.toISOString().slice(0, 10);
+    return { date: key, count: engagementByDayMap.get(key) ?? 0 };
+  });
 
   return {
     // Engagement
     engagementByType,
+    engagementByDay,
+    totalBlogs,
+    totalComments,
+    totalVotes,
+    totalBlogSaves,
     todayActivity,
     thisMonthActivity,
     lastMonthActivity,
